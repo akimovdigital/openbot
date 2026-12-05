@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { planLimitRows, planLimitWindowKind } from "@openbot/team-client/plan-limits";
+import { normalizeAccountUsage } from "../src/backend/agent/account-usage";
 import { runCauseEffect } from "../src/backend/effect-boundary";
 import { readOpenCodeGoUsage } from "../src/backend/opencode-usage";
 import type { AccountRateLimitsReadResult } from "../src/backend/protocol";
@@ -122,6 +124,55 @@ try {
   report.environmentKey = env;
   assert.deepEqual(env.sent, ["fake-env"]);
   assert.deepEqual(env.reading.rateLimits, goReading, "the environment key reads the Go quota");
+  const [limit] = normalizeAccountUsage(env.reading).limits;
+  assert.ok(limit);
+  const [row] = planLimitRows({ limits: [limit] });
+  assert.ok(row);
+  assert.deepEqual(
+    row.windows.map((w) => w.durationMins),
+    [300, 10_080],
+    "the badge shows five hours and a week",
+  );
+  assert.deepEqual(
+    row.listedWindows.map((w) => [planLimitWindowKind(w.durationMins).kind, w.remainingPercent]),
+    [
+      ["fiveHour", 88],
+      ["weekly", 70],
+      ["monthly", 45],
+    ],
+    "the stricter monthly limit keeps its own label and percentage",
+  );
+  const [missingWeek] = planLimitRows({
+    limits: [{ id: limit.id, primary: limit.primary, secondary: limit.secondary }],
+  });
+  const [other] = planLimitRows({ limits: [{ ...limit, id: "codex" }] });
+  const [grouped] = planLimitRows({
+    limits: [
+      {
+        id: limit.id,
+        primary: limit.primary,
+        secondary: limit.secondary,
+        groups: [
+          { name: "Weekly", models: [], primary: limit.secondary, secondary: null },
+          { name: "Monthly", models: [], primary: limit.tertiary ?? null, secondary: null },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(grouped?.windows, row.windows);
+  assert.deepEqual(grouped?.listedWindows, row.listedWindows, "label grouped periods by duration, not slot");
+  assert.deepEqual(
+    missingWeek?.windows.map((w) => w.durationMins),
+    [300],
+  );
+  assert.deepEqual(
+    missingWeek?.listedWindows.map((w) => w.durationMins),
+    [300, 43_200],
+  );
+  assert.deepEqual(
+    other?.windows.map((w) => w.durationMins),
+    [300, 10_080, 43_200],
+  );
 
   const saved = await readUsage("fake-saved", ["fake-saved"]);
   report.savedKey = saved;
