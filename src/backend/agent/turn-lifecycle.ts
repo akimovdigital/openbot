@@ -90,6 +90,7 @@ import {
 } from "./finish-check";
 import { readCapturedSteps } from "./handoff-tool-steps";
 import type { ImageGenRuntime } from "./image-gen-runtime";
+import type { McpAppRuntime } from "./mcp-app-runtime";
 import { markIncompleteMediaGeneration } from "./image-generation";
 import { type InstructionsChanges, instructionsChangeMessage, writesInstructionFile } from "./instructions-changes";
 import type { MailboxSync } from "./mailbox-sync";
@@ -426,6 +427,7 @@ export interface TurnLifecycleOptions {
   browser: AgentBrowserHost;
   compaction: ContextCompaction;
   images: ImageGenRuntime;
+  mcpApps?: McpAppRuntime | null | undefined;
   deltas: DeltaBuffer;
   usageLimits: UsageLimitGate;
   planContinuation: PlanContinuation;
@@ -478,6 +480,7 @@ export class TurnLifecycle {
   readonly #browser: AgentBrowserHost;
   readonly #compaction: ContextCompaction;
   readonly #images: ImageGenRuntime;
+  readonly #mcpApps: McpAppRuntime | null;
   readonly #deltas: DeltaBuffer;
   readonly #usageLimits: UsageLimitGate;
   readonly #planContinuation: PlanContinuation;
@@ -562,6 +565,7 @@ export class TurnLifecycle {
     this.#browser = options.browser;
     this.#compaction = options.compaction;
     this.#images = options.images;
+    this.#mcpApps = options.mcpApps ?? null;
     this.#deltas = options.deltas;
     this.#usageLimits = options.usageLimits;
     this.#planContinuation = options.planContinuation;
@@ -3225,6 +3229,7 @@ export class TurnLifecycle {
       this.#compactionFailures.delete(turnId);
       this.#deltas.flushTurn(turnId);
       yield* this.#images.waitForOperations(threadId, turnId);
+      if (this.#mcpApps) yield* this.#mcpApps.waitForOperations(threadId, turnId);
       const association = this.#turnAssociations.get(turnId);
       if (association) yield* Deferred.await(association).pipe(Effect.catch(() => Effect.void));
       const memoryChanges = this.#memories.finishTurn(turnId, status).get(agentId) ?? [];
@@ -4592,6 +4597,9 @@ export class TurnLifecycle {
     const usage = completed ? toolUsage(item) : null;
     if (usage) this.#hooks.emitToolUsage({ ...usage, agentId, turnId });
     if (yield* this.#images.handleItem(agentId, threadId, turnId, item, completed)) return;
+    if (this.#mcpApps && item.type === "mcpToolCall") {
+      yield* this.#mcpApps.handleItem(agentId, threadId, turnId, item, completed);
+    }
     const toolProgress = toolProgressText(item, completed);
     const running = this.#runningTurns.get(turnId);
     const openTools = running?.openTools;

@@ -10,6 +10,8 @@ import {
   hostOnlySignInPage,
   MCP_SERVERS_CAPABILITY,
   type McpAccessSnapshot,
+  type McpAppCallToolResult,
+  type McpAppReadResourceResult,
   type McpServerConfig,
   parseSetMcpAccessInput,
   type ServerSummary,
@@ -46,6 +48,8 @@ import { LOCAL_OWNER } from "./host-admin-handlers";
 import {
   parseCancelMcpSignIn,
   parseCompleteMcpSignInRelay,
+  parseMcpAppCallTool,
+  parseMcpAppReadResource,
   parseMcpSignInApp,
   parseRemoveMcpServer,
   parseSaveMcpServer,
@@ -71,6 +75,8 @@ type McpServerService = Pick<
   | "mcpSignInApp"
   | "saveMcpSignInApp"
   | "removeMcpSignInApp"
+  | "callMcpAppTool"
+  | "readMcpAppResource"
 >;
 
 interface McpRemoteServers {
@@ -369,6 +375,14 @@ export function mcpServerIpcHandlers({
       removeMcpSignInApp: scopedHandler(parseMcpSignInApp, {
         local: (parsed) => runCauseEffect(service.removeMcpSignInApp(parsed)),
         remote: (parsed, serverId) => remoteSignInApp(serverId, MCP_SIGN_IN_APP_ROUTES.remove, parsed),
+      }),
+      callMcpAppTool: scopedHandler(parseMcpAppCallTool, {
+        local: (parsed) => runCauseEffect(service.callMcpAppTool(parsed)),
+        remote: (): McpAppCallToolResult => ({ error: sourceText("error.mcp.unsupported") }),
+      }),
+      readMcpAppResource: scopedHandler(parseMcpAppReadResource, {
+        local: (parsed) => runCauseEffect(service.readMcpAppResource(parsed)),
+        remote: (): McpAppReadResourceResult => ({ error: sourceText("error.mcp.unsupported") }),
       }),
     },
   };

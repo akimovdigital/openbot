@@ -55,6 +55,7 @@
     "./landing-preview-messages": "./src/landing-preview-messages.ts",
     "./markdown-lists": "./src/markdown-lists.ts",
     "./mcp-accounts": "./src/mcp-accounts.ts",
+    "./mcp-apps": "./src/mcp-apps.ts",
     "./markdown-preview-text": "./src/markdown-preview-text.ts",
     "./coordinator-text": "./src/coordinator-text.ts",
     "./selection-instruction": "./src/selection-instruction.ts",

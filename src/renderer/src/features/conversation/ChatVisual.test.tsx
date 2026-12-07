@@ -187,3 +187,110 @@ describe("ChatVisual page requests", () => {
     expect(parseChatVisualMessage(key({ key: "a" }))).toBeNull();
   });
 });
+
+describe("ChatVisual MCP Apps bridge", () => {
+  it("runs MCP Apps interactively and completes ui/initialize, tool-input, progress, tool-result, and tools/call", async () => {
+    const onMcpToolCall = vi.fn(async () => ({
+      result: {
+        content: [{ type: "text", text: '{"progress":80}' }],
+        structuredContent: { progress: 80, status: "running" },
+      },
+    }));
+    const onMcpReadResource = vi.fn(async () => ({
+      contents: [{ uri: "flow-media://clip/1", mimeType: "image/png", blob: "AAAA" }],
+    }));
+
+    render(() => (
+      <ChatVisual
+        html="<div id='app'>Loading</div>"
+        title="Google Flow Video"
+        onOpenLink={vi.fn()}
+        mcpApp={{
+          serverId: "mcp-flow-1",
+          serverName: "google-flow",
+          toolName: "flow_generate_video",
+          resourceUri: "ui://google-flow/media-widget.html",
+          toolCallId: "call-42",
+          toolInput: { prompt: "Frozen rain", aspect: "9:16" },
+          progress: { progress: 45, total: 100, message: "Rendering" },
+          toolResult: { structuredContent: { status: "running", job_id: "flow-1" } },
+          status: "running",
+        }}
+        onMcpToolCall={onMcpToolCall}
+        onMcpReadResource={onMcpReadResource}
+      />
+    ));
+
+    const frame = screen.getByTitle<HTMLIFrameElement>("Google Flow Video");
+    await waitFor(() => expect(frame).toHaveAttribute("srcdoc"));
+    // MCP App runs immediately in sandbox without requiring Run page click
+    expect(frame.getAttribute("sandbox")).toBe(CHAT_VISUAL_FRAME_SANDBOX);
+    const page = frame.contentWindow!;
+    const sent: unknown[] = [];
+    vi.spyOn(page, "postMessage").mockImplementation((msg: unknown) => {
+      sent.push(msg);
+    });
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: page,
+        data: { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { protocolVersion: "2026-01-26" } },
+      }),
+    );
+
+    expect(sent[0]).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        protocolVersion: "2026-01-26",
+        hostInfo: { name: "OpenBot" },
+        hostCapabilities: { serverTools: {}, serverResources: {} },
+        hostContext: { toolInfo: { id: "call-42", tool: { name: "flow_generate_video" } } },
+      },
+    });
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: page,
+        data: { jsonrpc: "2.0", method: "ui/notifications/initialized" },
+      }),
+    );
+
+    expect(sent.some((m) => (m as { method?: string }).method === "ui/notifications/tool-input")).toBe(true);
+    expect(sent.some((m) => (m as { method?: string }).method === "ui/notifications/progress")).toBe(true);
+    expect(sent.some((m) => (m as { method?: string }).method === "ui/notifications/tool-result")).toBe(true);
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: page,
+        data: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "flow_job_status", arguments: { job_id: "flow-1" } } },
+      }),
+    );
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: page,
+        data: { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "flow-media://clip/1" } },
+      }),
+    );
+
+    await waitFor(() => expect(onMcpToolCall).toHaveBeenCalledWith("flow_job_status", { job_id: "flow-1" }));
+    await waitFor(() => expect(onMcpReadResource).toHaveBeenCalledWith("flow-media://clip/1"));
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        jsonrpc: "2.0",
+        id: 2,
+        result: {
+          content: [{ type: "text", text: '{"progress":80}' }],
+          structuredContent: { progress: 80, status: "running" },
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        jsonrpc: "2.0",
+        id: 3,
+        result: { contents: [{ uri: "flow-media://clip/1", mimeType: "image/png", blob: "AAAA" }] },
+      }),
+    );
+  });
+});

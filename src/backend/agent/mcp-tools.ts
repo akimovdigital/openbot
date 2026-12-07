@@ -20,7 +20,7 @@ import { Effect } from "effect";
 import { z } from "zod";
 import type { AgentClient } from "../agent-client";
 import type { McpSignInOffer } from "../mcp-oauth-provider";
-import type { McpProbeOutcome, McpToolArguments, McpToolCallResult } from "../mcp-probe";
+import type { McpProbeOutcome, McpToolArguments, McpToolCallResult, McpToolProgressEvent } from "../mcp-probe";
 import { providerMcpServerName } from "../mcp-provider-shapes";
 import { redactMcpSecrets } from "../mcp-redaction";
 import type { DynamicToolResult } from "../protocol";
@@ -133,6 +133,7 @@ export interface AgentMcpServers {
     config: McpServerConfig,
     name: string,
     args: McpToolArguments,
+    onProgress?: (event: McpToolProgressEvent) => void,
   ): Effect.Effect<{ result: McpToolCallResult } | { error: string }, ToolOperationFailed>;
 }
 
@@ -219,8 +220,8 @@ export function mcpServersFromGateway(
     redact: (text) => gateway.redact(text),
     forAgent,
     allowsAgent,
-    callTool: (config, name, args) =>
-      prepared(config).pipe(Effect.andThen(gateway.callTool(config, name, args).pipe(toToolFailure))),
+    callTool: (config, name, args, onProgress) =>
+      prepared(config).pipe(Effect.andThen(gateway.callTool(config, name, args, onProgress).pipe(toToolFailure))),
   };
 }
 

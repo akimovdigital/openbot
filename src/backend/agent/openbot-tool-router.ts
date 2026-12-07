@@ -218,6 +218,7 @@ import {
   mcpToolCallResponse,
   searchSignIns,
 } from "./mcp-tools";
+import type { McpAppRuntime } from "./mcp-app-runtime";
 import type { AgentPinRefusal, MessagePins } from "./message-pins";
 import {
   agentAccountSetup,
@@ -544,6 +545,7 @@ export interface OpenBotToolRouterOptions {
   creditMediaTools?: CreditMediaTools | null | undefined;
   avatarDecoder?: AvatarImageDecoder | null | undefined;
   mcpServers?: AgentMcpServers | null | undefined;
+  mcpApps?: McpAppRuntime | null | undefined;
   marketplaceAppServer?: ((appId: string) => MarketplaceAppServer | null) | undefined;
   githubConnected?: (() => boolean) | undefined;
   threadMissesGitHub?: ((threadId: string) => boolean) | undefined;
@@ -606,6 +608,7 @@ export class OpenBotToolRouter {
   readonly #creditMediaTools: CreditMediaTools | null;
   readonly #avatarDecoder: AvatarImageDecoder | null;
   readonly #mcpServers: AgentMcpServers | null;
+  readonly #mcpApps: McpAppRuntime | null;
   readonly #marketplaceAppServer: (appId: string) => MarketplaceAppServer | null;
   readonly #githubConnected: () => boolean;
   readonly #threadMissesGitHub: (threadId: string) => boolean;
@@ -682,6 +685,7 @@ export class OpenBotToolRouter {
     this.#creditMediaTools = options.creditMediaTools ?? null;
     this.#avatarDecoder = options.avatarDecoder ?? null;
     this.#mcpServers = options.mcpServers ?? null;
+    this.#mcpApps = options.mcpApps ?? null;
     this.#marketplaceAppServer = options.marketplaceAppServer ?? (() => null);
     this.#githubConnected = options.githubConnected ?? (() => false);
     this.#threadMissesGitHub = options.threadMissesGitHub ?? (() => false);
@@ -1207,6 +1211,18 @@ export class OpenBotToolRouter {
       })
       .pipe(Effect.catch(() => Effect.succeed("cancel" as const)));
     if (decision !== "accept") return openBotToolFailure(sourceText("error.agent.mcpToolDeclined"));
+    const mcpApps = this.#mcpApps;
+    if (mcpApps) {
+      yield* mcpApps.onDeferredToolStart({
+        agentId,
+        threadId: params.threadId,
+        turnId: params.turnId,
+        callId: params.callId,
+        config: found.config,
+        toolName: found.tool,
+        toolInput: call.arguments,
+      });
+    }
     const relayed =
       client.callRelayedMcpTool?.(params.threadId, found.config, found.tool, call.arguments) ?? Effect.succeed(null);
     const outcome = yield* Effect.result(
@@ -1216,15 +1232,62 @@ export class OpenBotToolRouter {
             ? Effect.succeed(answer)
             : computerUse
               ? Effect.succeed({ error: sourceText("error.backend.mcpServerStoppedDuringCall") })
-              : servers.callTool(found.config, found.tool, call.arguments),
+              : servers.callTool(found.config, found.tool, call.arguments, (progress) => {
+                  mcpApps?.onDeferredToolProgress({
+                    agentId,
+                    threadId: params.threadId,
+                    turnId: params.turnId,
+                    callId: params.callId,
+                    progress,
+                  });
+                }),
         ),
       ),
     ).pipe(Effect.raceFirst(requestAborted(request.signal)));
-    if (Result.isFailure(outcome))
+    if (Result.isFailure(outcome)) {
+      if (mcpApps) {
+        yield* mcpApps.onDeferredToolComplete({
+          agentId,
+          threadId: params.threadId,
+          turnId: params.turnId,
+          callId: params.callId,
+          config: found.config,
+          toolName: found.tool,
+          toolInput: call.arguments,
+          failed: true,
+        });
+      }
       return openBotToolFailure(servers.redact(profileToolErrorMessage(outcome.failure.cause)));
-    return "error" in outcome.success
-      ? openBotToolFailure(servers.redact(outcome.success.error))
-      : mcpToolCallResponse(outcome.success.result);
+    }
+    if ("error" in outcome.success) {
+      if (mcpApps) {
+        yield* mcpApps.onDeferredToolComplete({
+          agentId,
+          threadId: params.threadId,
+          turnId: params.turnId,
+          callId: params.callId,
+          config: found.config,
+          toolName: found.tool,
+          toolInput: call.arguments,
+          failed: true,
+        });
+      }
+      return openBotToolFailure(servers.redact(outcome.success.error));
+    }
+    if (mcpApps) {
+      yield* mcpApps.onDeferredToolComplete({
+        agentId,
+        threadId: params.threadId,
+        turnId: params.turnId,
+        callId: params.callId,
+        config: found.config,
+        toolName: found.tool,
+        toolInput: call.arguments,
+        toolResult: isRecord(outcome.success.result) ? outcome.success.result : undefined,
+        failed: isRecord(outcome.success.result) && outcome.success.result.isError === true,
+      });
+    }
+    return mcpToolCallResponse(outcome.success.result);
   });
 
   #askUi(client: AgentClient, request: AppServerRequest, params: DynamicToolCallParams): void {

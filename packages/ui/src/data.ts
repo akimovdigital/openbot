@@ -13,6 +13,7 @@ import type {
   ChannelRoutingConversationEvent,
   ClientAgentSummary,
   ConversationMemoryChange,
+  ConversationMcpApp,
   ConversationMessageSender,
   ConversationNearPayment,
   ConversationPlan,
@@ -213,6 +214,7 @@ export interface AgentMessage {
   questionPrompt?: ConversationQuestionPrompt | undefined;
   uiBlock?: ConversationUiBlock;
   nearPayment?: ConversationNearPayment | undefined;
+  mcpApp?: ConversationMcpApp | undefined;
   citations?: MessageCitation[];
   exchange?: AgentExchangeSummary | undefined;
   reaction?: MessageReaction | null | undefined;

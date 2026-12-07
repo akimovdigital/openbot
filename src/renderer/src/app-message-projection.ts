@@ -135,6 +135,7 @@ export function toAgentMessage(message: ConversationMessage, ownerAgentId?: stri
     ...(message.questionPrompt === undefined ? {} : { questionPrompt: message.questionPrompt }),
     ...(message.uiBlock ? { uiBlock: message.uiBlock } : {}),
     ...(message.nearPayment ? { nearPayment: message.nearPayment } : {}),
+    ...(message.mcpApp ? { mcpApp: message.mcpApp } : {}),
     ...(message.exchange === undefined ? {} : { exchange: message.exchange }),
     ...(message.reaction === undefined ? {} : { reaction: message.reaction }),
     reactions:

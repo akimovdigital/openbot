@@ -33,10 +33,18 @@ import {
   callMcpServerTool,
   hasCredentialHeader,
   inspectMcpServer,
+  listMcpServerToolMeta,
   type McpProbeOutcome,
   type McpSignInPlace,
   type McpToolArguments,
+  type McpToolProgressEvent,
+  readMcpServerResource,
 } from "../mcp-probe";
+import type {
+  McpAppCallToolResult,
+  McpAppReadResourceResult,
+} from "@openbot/contracts/mcp-apps";
+import { isDynamicRecord } from "@openbot/contracts/runtime-values";
 import {
   type McpEndpoint,
   type McpEndpointRefusal,
@@ -430,6 +438,7 @@ export class McpGateway {
     config: McpServerConfig,
     name: string,
     args: McpToolArguments,
+    onProgress?: (event: McpToolProgressEvent) => void,
   ) {
     const github = config.id === GITHUB_CONNECTOR_MCP_SERVER_ID ? yield* this.#githubAuthorization() : null;
     const stored = this.#oauth;
@@ -453,11 +462,85 @@ export class McpGateway {
                 ),
             }
           : undefined,
+      onProgress,
     ).pipe(toMcpGatewayFailed);
     const refusedScope = "refusedScope" in outcome ? outcome.refusedScope : undefined;
     if (refusedScope === undefined || !stored || sent.token === null) return outcome;
     yield* stored.recordScopeRefusal(config.url, sent.token, refusedScope).pipe(toMcpGatewayFailed);
     return { error: sourceText("error.backend.mcpOAuthScopeNeeded") };
+  });
+
+  readonly listToolMeta = Effect.fnUntraced(function* (this: McpGateway, config: McpServerConfig) {
+    const github = config.id === GITHUB_CONNECTOR_MCP_SERVER_ID ? yield* this.#githubAuthorization() : null;
+    const stored = this.#oauth;
+    return yield* listMcpServerToolMeta(
+      config,
+      this.#toolRuntimes(),
+      config.id === GITHUB_CONNECTOR_MCP_SERVER_ID
+        ? { accessToken: () => Effect.succeed(github) }
+        : stored
+          ? { accessToken: (url) => stored.accessToken(url) }
+          : undefined,
+    ).pipe(toMcpGatewayFailed);
+  });
+
+  readonly readResource = Effect.fnUntraced(function* (this: McpGateway, config: McpServerConfig, uri: string) {
+    const github = config.id === GITHUB_CONNECTOR_MCP_SERVER_ID ? yield* this.#githubAuthorization() : null;
+    const stored = this.#oauth;
+    const sent: { token: string | null } = { token: null };
+    const outcome = yield* readMcpServerResource(
+      config,
+      uri,
+      this.#toolRuntimes(),
+      config.id === GITHUB_CONNECTOR_MCP_SERVER_ID
+        ? { accessToken: () => Effect.succeed(github) }
+        : stored
+          ? {
+              accessToken: (url) =>
+                stored.accessToken(url).pipe(
+                  Effect.tap((token) =>
+                    Effect.sync(() => {
+                      sent.token = token;
+                    }),
+                  ),
+                ),
+            }
+          : undefined,
+    ).pipe(toMcpGatewayFailed);
+    const refusedScope = "refusedScope" in outcome ? outcome.refusedScope : undefined;
+    if (refusedScope === undefined || !stored || sent.token === null) return outcome;
+    yield* stored.recordScopeRefusal(config.url, sent.token, refusedScope).pipe(toMcpGatewayFailed);
+    return { error: sourceText("error.backend.mcpOAuthScopeNeeded") };
+  });
+
+  #enabledServerById(mcpServerId: string): McpServerConfig | undefined {
+    return this.enabled().find((config) => config.id === mcpServerId);
+  }
+
+  readonly callAppTool = Effect.fn("McpGateway.callAppTool")(function* (
+    this: McpGateway,
+    mcpServerId: string,
+    toolName: string,
+    args: McpToolArguments = {},
+  ): Effect.fn.Return<McpAppCallToolResult, McpGatewayFailed> {
+    const config = this.#enabledServerById(mcpServerId);
+    if (!config) return { error: "MCP server is not available." };
+    const outcome = yield* this.callTool(config, toolName, args);
+    if ("error" in outcome) return { error: this.redact(outcome.error) };
+    const result = isDynamicRecord(outcome.result) ? outcome.result : { content: [] };
+    return { result };
+  });
+
+  readonly readAppResource = Effect.fn("McpGateway.readAppResource")(function* (
+    this: McpGateway,
+    mcpServerId: string,
+    uri: string,
+  ): Effect.fn.Return<McpAppReadResourceResult, McpGatewayFailed> {
+    const config = this.#enabledServerById(mcpServerId);
+    if (!config) return { error: "MCP server is not available." };
+    const outcome = yield* this.readResource(config, uri);
+    if ("error" in outcome) return { error: this.redact(outcome.error) };
+    return { contents: outcome.contents };
   });
 
   readonly signIn = Effect.fnUntraced(function* (

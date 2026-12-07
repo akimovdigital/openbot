@@ -42,6 +42,8 @@ export function ChatVisualReply(props: {
   const pageQuoteId = () =>
     fileQuoteId({ source: "attachment", attachmentId: visual().attachment.id, name: visual().attachment.name });
   const loadPage = untrack(() => conversationRuntime(view).visualPage);
+  const runtimeAgent = untrack(() => conversationRuntime(view).agent);
+  const targetServerId = () => view.server?.id ?? LOCAL_SERVER_ID;
   const backdropAction = useMessageBackdropAction(untrack(() => conversationRuntime(view)));
   const [page, setPage] = createSignal<{ html?: string; failed?: boolean }>({});
   if (loadPage && !untrack(pageUrl)) {
@@ -76,6 +78,32 @@ export function ChatVisualReply(props: {
       isAppShortcut={isChatVisualAppShortcut}
       macWindowControls={view.platform === "darwin"}
       remoteContent={remoteChatContent.enabled(view.server?.id ?? LOCAL_SERVER_ID)}
+      mcpApp={props.message.mcpApp}
+      onMcpToolCall={
+        props.message.mcpApp && runtimeAgent.callMcpAppTool
+          ? (toolName, args) => {
+              const app = props.message.mcpApp;
+              if (!app || !runtimeAgent.callMcpAppTool) {
+                return Promise.resolve({ error: "MCP app unavailable." });
+              }
+              return runtimeAgent.callMcpAppTool(
+                { mcpServerId: app.serverId, toolName, arguments: args },
+                targetServerId(),
+              );
+            }
+          : undefined
+      }
+      onMcpReadResource={
+        props.message.mcpApp && runtimeAgent.readMcpAppResource
+          ? (uri) => {
+              const app = props.message.mcpApp;
+              if (!app || !runtimeAgent.readMcpAppResource) {
+                return Promise.resolve({ error: "MCP app unavailable." });
+              }
+              return runtimeAgent.readMcpAppResource({ mcpServerId: app.serverId, uri }, targetServerId());
+            }
+          : undefined
+      }
     />
   );
 }

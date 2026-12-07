@@ -22,6 +22,12 @@ import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/tran
 import { type CallToolRequest, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import { GITHUB_CONNECTOR_MCP_SERVER_ID, type McpServerConfig } from "@openbot/contracts/ipc";
+import {
+  extractMcpAppToolMeta,
+  MCP_APP_RESOURCE_LIMIT,
+  type McpAppResourceContent,
+  type McpAppToolMeta,
+} from "@openbot/contracts/mcp-apps";
 import { isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { sourceText } from "@openbot/i18n/source";
 import { Effect, Result, Schema } from "effect";
@@ -126,6 +132,11 @@ export const MCP_TOOL_CALL_TIMEOUT_MS = 5 * 60_000;
 
 export type McpToolCallResult = Awaited<ReturnType<Client["callTool"]>>;
 export type McpToolArguments = NonNullable<CallToolRequest["params"]["arguments"]>;
+export interface McpToolProgressEvent {
+  progress: number;
+  total?: number | undefined;
+  message?: string | undefined;
+}
 
 export const callMcpServerTool = Effect.fnUntraced(function* (
   config: McpServerConfig,
@@ -133,6 +144,7 @@ export const callMcpServerTool = Effect.fnUntraced(function* (
   args: McpToolArguments,
   tools: McpToolRuntimes,
   oauth?: Pick<McpOAuthAuthority, "accessToken">,
+  onProgress?: (event: McpToolProgressEvent) => void,
 ): Effect.fn.Return<{ result: McpToolCallResult } | { error: string; refusedScope?: string | null }, McpShapeFailed> {
   const server = yield* usableMcpServer(
     config,
@@ -166,7 +178,25 @@ export const callMcpServerTool = Effect.fnUntraced(function* (
           }),
           Effect.andThen(
             probeIo((signal) =>
-              client.callTool({ name, arguments: args }, undefined, { signal, timeout: MCP_TOOL_CALL_TIMEOUT_MS }),
+              client.callTool({ name, arguments: args }, undefined, {
+                signal,
+                timeout: MCP_TOOL_CALL_TIMEOUT_MS,
+                ...(onProgress
+                  ? {
+                      onprogress: (progress) => {
+                        if (typeof progress.progress === "number" && Number.isFinite(progress.progress)) {
+                          onProgress({
+                            progress: progress.progress,
+                            ...(typeof progress.total === "number" && Number.isFinite(progress.total)
+                              ? { total: progress.total }
+                              : {}),
+                            ...(typeof progress.message === "string" ? { message: progress.message.slice(0, 500) } : {}),
+                          });
+                        }
+                      },
+                    }
+                  : {}),
+              }),
             ),
           ),
         ),
@@ -175,6 +205,141 @@ export const callMcpServerTool = Effect.fnUntraced(function* (
   );
   if (Result.isSuccess(called)) return { result: called.success };
   const described = describeMcpError(called.failure.cause, config);
+  const error = boundedError(redactMcpValues(described, probeSecrets(server, null)));
+  const scope = seen.challenge?.scope;
+  return scope === undefined ? { error } : { error, refusedScope: scope };
+});
+
+const LISTED_TOOL_META_PAGE = z.object({
+  tools: z.array(z.object({ name: z.string(), _meta: z.record(z.string(), z.unknown()).optional() })),
+  nextCursor: z.string().optional(),
+});
+
+export const listMcpServerToolMeta = Effect.fnUntraced(function* (
+  config: McpServerConfig,
+  tools: McpToolRuntimes,
+  oauth?: Pick<McpOAuthAuthority, "accessToken">,
+): Effect.fn.Return<Map<string, McpAppToolMeta>, McpShapeFailed> {
+  const server = yield* usableMcpServer(
+    config,
+    tools,
+    oauth
+      ? (subject) =>
+          oauth
+            .accessToken(subject.url)
+            .pipe(Effect.map((authorization) => ({ url: subject.url, authorization, proxied: false })))
+      : undefined,
+  );
+  if (server.error !== undefined) return new Map();
+  const timeoutMs = probeTimeoutMs(config);
+  const listed = yield* Effect.result(
+    Effect.acquireUseRelease(
+      Effect.try({
+        try: () => ({
+          client: new Client(PROBE_CLIENT_INFO, { capabilities: {} }),
+          transport: createTransport(server, null, () => {}),
+        }),
+        catch: (cause) => new McpProbeFailure({ cause }),
+      }),
+      ({ client, transport }) =>
+        probeIo((signal) => client.connect(transport, { signal })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const map = new Map<string, McpAppToolMeta>();
+              const seen = new Set<string>();
+              let cursor: string | undefined;
+              for (;;) {
+                const page = yield* probeIo((signal) =>
+                  client.request(
+                    { method: "tools/list", params: cursor === undefined ? undefined : { cursor } },
+                    LISTED_TOOL_META_PAGE,
+                    { signal },
+                  ),
+                );
+                for (const tool of page.tools) {
+                  const meta = extractMcpAppToolMeta(tool._meta);
+                  if (meta) map.set(tool.name, meta);
+                }
+                cursor = page.nextCursor;
+                if (cursor === undefined || seen.has(cursor) || map.size >= INPUT_LIMITS.mcpToolCount) break;
+                seen.add(cursor);
+              }
+              return map;
+            }),
+          ),
+          Effect.timeoutOrElse({
+            duration: timeoutMs,
+            orElse: () => Effect.fail(new McpProbeFailure({ cause: new McpTimeout(timeoutMs) })),
+          }),
+        ),
+      ({ client, transport }) => closeQuietlyEffect(client, transport),
+    ),
+  );
+  return Result.isSuccess(listed) ? listed.success : new Map();
+});
+
+export const readMcpServerResource = Effect.fnUntraced(function* (
+  config: McpServerConfig,
+  uri: string,
+  tools: McpToolRuntimes,
+  oauth?: Pick<McpOAuthAuthority, "accessToken">,
+): Effect.fn.Return<{ contents: McpAppResourceContent[] } | { error: string; refusedScope?: string | null }, McpShapeFailed> {
+  const server = yield* usableMcpServer(
+    config,
+    tools,
+    oauth
+      ? (subject) =>
+          oauth
+            .accessToken(subject.url)
+            .pipe(Effect.map((authorization) => ({ url: subject.url, authorization, proxied: false })))
+      : undefined,
+  );
+  if (server.error !== undefined) return { error: boundedError(server.error) };
+  const timeoutMs = probeTimeoutMs(config);
+  const seen: { challenge: McpChallenge | null } = { challenge: null };
+  const read = yield* Effect.result(
+    Effect.acquireUseRelease(
+      Effect.try({
+        try: () => ({
+          client: new Client({ name: "openbot", version: "1" }, { capabilities: {} }),
+          transport: createTransport(server, null, (challenge) => {
+            seen.challenge = challenge;
+          }),
+        }),
+        catch: (cause) => new McpProbeFailure({ cause }),
+      }),
+      ({ client, transport }) =>
+        probeIo((signal) => client.connect(transport, { signal })).pipe(
+          Effect.timeoutOrElse({
+            duration: timeoutMs,
+            orElse: () => Effect.fail(new McpProbeFailure({ cause: new McpTimeout(timeoutMs) })),
+          }),
+          Effect.andThen(probeIo((signal) => client.readResource({ uri }, { signal, timeout: timeoutMs }))),
+        ),
+      ({ client, transport }) => closeQuietlyEffect(client, transport),
+    ),
+  );
+  if (Result.isSuccess(read)) {
+    const secrets = probeSecrets(server, null);
+    let totalBytes = 0;
+    const contents: McpAppResourceContent[] = [];
+    for (const item of read.success.contents ?? []) {
+      const text = "text" in item && typeof item.text === "string" ? redactMcpValues(item.text, secrets) : undefined;
+      const blob = "blob" in item && typeof item.blob === "string" ? item.blob : undefined;
+      totalBytes += (text ? Buffer.byteLength(text, "utf8") : 0) + (blob ? blob.length : 0);
+      if (totalBytes > MCP_APP_RESOURCE_LIMIT) {
+        return { error: "MCP resource exceeds the maximum allowed size." };
+      }
+      contents.push({
+        uri: item.uri,
+        ...(typeof item.mimeType === "string" ? { mimeType: item.mimeType } : {}),
+        ...(text !== undefined ? { text } : {}),
+        ...(blob !== undefined ? { blob } : {}),
+      });
+    }
+    return { contents };
+  }
+  const described = describeMcpError(read.failure.cause, config);
   const error = boundedError(redactMcpValues(described, probeSecrets(server, null)));
   const scope = seen.challenge?.scope;
   return scope === undefined ? { error } : { error, refusedScope: scope };

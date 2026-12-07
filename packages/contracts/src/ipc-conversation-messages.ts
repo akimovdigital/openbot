@@ -17,6 +17,7 @@ import { QUEUE_DELIVERY_STATUSES, type QueueDelivery } from "./ipc-queue";
 import { isBoolean, isDynamicRecord, isNumber, isOneOf, isString } from "./runtime-values";
 import { type ConversationSkillSuggestion, isConversationSkillSuggestion } from "./skill-suggestion-events";
 import { type ConversationUiBlock, isConversationUiBlock } from "./ui-blocks";
+import { type ConversationMcpApp, isConversationMcpApp } from "./mcp-apps";
 
 export type ConversationMessageAuthor = "user" | "assistant" | "agent" | "system";
 
@@ -300,6 +301,7 @@ export interface ConversationMessage {
   skillSuggestion?: ConversationSkillSuggestion | undefined;
   uiBlock?: ConversationUiBlock | undefined;
   nearPayment?: ConversationNearPayment | undefined;
+  mcpApp?: ConversationMcpApp | undefined;
   trace?: ConversationTurnTrace | undefined;
 }
 
@@ -353,6 +355,7 @@ export function isConversationMessage(value: unknown): value is ConversationMess
     (value.skillSuggestion === undefined || isConversationSkillSuggestion(value.skillSuggestion)) &&
     (value.uiBlock === undefined || isConversationUiBlock(value.uiBlock)) &&
     (value.nearPayment === undefined || isConversationNearPayment(value.nearPayment)) &&
+    (value.mcpApp === undefined || isConversationMcpApp(value.mcpApp)) &&
     (value.trace === undefined || isConversationTurnTrace(value.trace))
   );
 }

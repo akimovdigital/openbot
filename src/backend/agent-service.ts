@@ -85,6 +85,10 @@ import type {
   McpSignInAppInput,
   McpSignInAppState,
   McpSignInState,
+  McpAppCallToolInput,
+  McpAppCallToolResult,
+  McpAppReadResourceInput,
+  McpAppReadResourceResult,
   McpTestResult,
   MessagePinner,
   PasswordManagerId,
@@ -264,6 +268,7 @@ import {
 } from "./agent/finish-check";
 import { type AgentHostedSites, HostedSiteCoordinator } from "./agent/hosted-site-coordinator";
 import { ImageGenRuntime } from "./agent/image-gen-runtime";
+import { McpAppRuntime } from "./agent/mcp-app-runtime";
 import {
   decodeGeneratedImage,
   type GeneratedMediaKind,
@@ -699,6 +704,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #conversation: ConversationRuntime;
   readonly #attention: AttentionRegistry;
   readonly #images: ImageGenRuntime;
+  readonly #mcpApps: McpAppRuntime;
   readonly #threads: ThreadLifecycle;
   readonly #threadsWithoutGitHub = new Map<string, number>();
   readonly #codexIdleSessions: CodexIdleSessions;
@@ -1536,6 +1542,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         },
       },
     });
+    this.#mcpApps = new McpAppRuntime({
+      conversation: this.#conversation,
+      mailbox,
+      mcp: this.#mcp,
+      hooks: {
+        trackItem: (itemId, turnId) => {
+          this.#turn.trackItem(itemId, turnId);
+        },
+      },
+    });
     this.#deltas = new DeltaBuffer({
       conversation: this.#conversation,
       database: store.database,
@@ -2211,6 +2227,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       browser,
       compaction: this.#compaction,
       images: this.#images,
+      mcpApps: this.#mcpApps,
       deltas: this.#deltas,
       usageLimits: this.#usageLimits,
       planContinuation: this.#planContinuation,
@@ -2425,6 +2442,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         },
         (mcpServerId, agentId) => this.#mcpAgentAccess?.(mcpServerId, agentId) ?? true,
       ),
+      mcpApps: this.#mcpApps,
       ...(options.marketplaceAppServer === undefined ? {} : { marketplaceAppServer: options.marketplaceAppServer }),
       githubConnected: () => Boolean(githubConnector?.mcpServer()),
       threadMissesGitHub: (threadId) => this.#threadMissesGitHub(threadId),
@@ -3074,6 +3092,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   saveMcpServer(input: SaveMcpServerInput): Effect.Effect<McpServerConfig[], AgentLifecycleFailed> {
+    this.#mcpApps.invalidateServer(input.config.id);
     return this.#mcp
       .save(input)
       .pipe(
@@ -3082,6 +3101,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   removeMcpServer(input: RemoveMcpServerInput): Effect.Effect<McpServerConfig[], AgentLifecycleFailed> {
+    this.#mcpApps.invalidateServer(input.mcpServerId);
     return this.#mcp
       .remove(input)
       .pipe(
@@ -3090,11 +3110,30 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   setMcpServerEnabled(input: SetMcpServerEnabledInput): Effect.Effect<McpServerConfig[], AgentLifecycleFailed> {
+    this.#mcpApps.invalidateServer(input.mcpServerId);
     return this.#mcp
       .setEnabled(input)
       .pipe(
         Effect.mapError(
           (failure) => new AgentLifecycleFailed({ operation: "setMcpServerEnabled", cause: failure.cause }),
+        ),
+      );
+  }
+
+  callMcpAppTool(input: McpAppCallToolInput): Effect.Effect<McpAppCallToolResult, AgentLifecycleFailed> {
+    return this.#mcp
+      .callAppTool(input.mcpServerId, input.toolName, input.arguments ?? {})
+      .pipe(
+        Effect.mapError((failure) => new AgentLifecycleFailed({ operation: "callMcpAppTool", cause: failure.cause })),
+      );
+  }
+
+  readMcpAppResource(input: McpAppReadResourceInput): Effect.Effect<McpAppReadResourceResult, AgentLifecycleFailed> {
+    return this.#mcp
+      .readAppResource(input.mcpServerId, input.uri)
+      .pipe(
+        Effect.mapError(
+          (failure) => new AgentLifecycleFailed({ operation: "readMcpAppResource", cause: failure.cause }),
         ),
       );
   }
@@ -6846,7 +6885,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (!snapshot.activeTurnId) continue;
       const agent = this.#store.get(agentId);
       const session = agent && snapshot.threadId ? this.#runningSession(agent, snapshot.threadId) : undefined;
-      if (session) this.#images.interrupt(agentId, session, snapshot.activeTurnId);
+      if (session) {
+        this.#images.interrupt(agentId, session, snapshot.activeTurnId);
+        this.#mcpApps.interrupt(agentId, session, snapshot.activeTurnId);
+      }
     }
     yield* this.#turn.dispose();
     yield* this.#usageLimits.dispose();
@@ -6865,6 +6907,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     yield* settleLifecycleTasks("finish drain", this.#drain.pendingTasks());
     yield* settleLifecycleTasks("finish image requests", this.#images.pendingOperations());
     yield* this.#images.dispose();
+    yield* settleLifecycleTasks("finish mcp app requests", this.#mcpApps.pendingOperations());
+    yield* this.#mcpApps.dispose();
     yield* settleLifecycleTasks("finish attachment commands", this.#attachments.pendingCommands());
     this.#attachments.dispose();
     yield* this.#browserUploads
@@ -8331,6 +8375,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const session = this.#runningSession(agent, targetThreadId);
     if (!session) return false;
     this.#images.interrupt(agentId, session, turnId);
+    this.#mcpApps.interrupt(agentId, session, turnId);
     const response = yield* client.request("turn/interrupt", { threadId: session, turnId }, decodeRecordResponse).pipe(
       Effect.catchIf(
         (failure) => !mayStop && isCodexTurnNotRunning(failure.cause) && this.#turnRunsOnlyInSnapshot(agentId, turnId),
@@ -8434,6 +8479,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const session = agent ? this.#runningSession(agent, snapshot.threadId) : undefined;
       if (!client || !session) continue;
       this.#images.interrupt(agentId, session, turnId);
+      this.#mcpApps.interrupt(agentId, session, turnId);
       requests.push(
         client
           .request(

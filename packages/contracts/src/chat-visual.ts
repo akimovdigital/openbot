@@ -3,7 +3,13 @@ import { INPUT_LIMITS } from "./input-limits";
 import { type AvatarColor, isAvatarColor } from "./ipc-agent-identity";
 import { isBoundedString, isIdentifier } from "./ipc-bounded-values";
 import { SIGNED_OUT_CHANNEL_MEMBER_ID } from "./ipc-chat-channels";
-import { isBoolean, isDynamicRecord, isNumber, isOneOf } from "./runtime-values";
+import {
+  type ConversationMcpAppProgress,
+  MCP_APP_RESOURCE_URI_LIMIT,
+  MCP_APP_TOOL_NAME_LIMIT,
+  MCP_APPS_PROTOCOL_VERSION,
+} from "./mcp-apps";
+import { type DynamicRecord, isBoolean, isDynamicRecord, isNumber, isOneOf } from "./runtime-values";
 
 export const CHAT_VISUAL_MIN_HEIGHT = 80;
 export const CHAT_VISUAL_MAX_HEIGHT = 2000;
@@ -11,6 +17,14 @@ export const CHAT_VISUAL_DEFAULT_HEIGHT = 240;
 
 export const CHAT_VISUAL_THEME_FRAGMENT = "openbot-theme=";
 
+export const CHAT_VISUAL_INITIALIZE = "ui/initialize";
+export const CHAT_VISUAL_INITIALIZED = "ui/notifications/initialized";
+export const CHAT_VISUAL_TOOL_INPUT = "ui/notifications/tool-input";
+export const CHAT_VISUAL_TOOL_RESULT = "ui/notifications/tool-result";
+export const CHAT_VISUAL_TOOL_CANCELLED = "ui/notifications/tool-cancelled";
+export const CHAT_VISUAL_PROGRESS = "ui/notifications/progress";
+export const CHAT_VISUAL_TOOLS_CALL = "tools/call";
+export const CHAT_VISUAL_RESOURCES_READ = "resources/read";
 export const CHAT_VISUAL_SIZE_CHANGED = "ui/notifications/size-changed";
 export const CHAT_VISUAL_HOST_CONTEXT_CHANGED = "ui/notifications/host-context-changed";
 export const CHAT_VISUAL_OPEN_LINK = "ui/open-link";
@@ -197,6 +211,10 @@ export interface ChatVisualRect {
 }
 
 export type ChatVisualMessage =
+  | { type: "initialize"; id: number | string; protocolVersion?: string | undefined; appInfo?: DynamicRecord | undefined }
+  | { type: "initialized" }
+  | { type: "tools-call"; id: number | string; name: string; arguments: DynamicRecord }
+  | { type: "resources-read"; id: number | string; uri: string }
   | { type: "size"; height: number }
   | { type: "open-link"; id: number | string; url: string }
   | { type: "open-file"; id: number | string; path: string }
@@ -251,10 +269,100 @@ export function chatVisualReplyMessage(id: number | string, result: ChatVisualRe
     : ({ jsonrpc: "2.0", id, error: { code: -32000, message: "Refused" } } as const);
 }
 
+export function chatVisualJsonRpcResult(id: number | string, result: unknown) {
+  return { jsonrpc: "2.0", id, result } as const;
+}
+
+export function chatVisualJsonRpcError(id: number | string, code: number, message: string) {
+  return { jsonrpc: "2.0", id, error: { code, message } } as const;
+}
+
+export interface ChatVisualHostContext {
+  theme: ChatVisualAppearance;
+  styles: { variables: ChatVisualTheme };
+  displayMode: ChatVisualDisplayMode;
+  availableDisplayModes: readonly ChatVisualDisplayMode[];
+  toolInfo?: { id?: string | undefined; tool: { name: string } } | undefined;
+}
+
+export function chatVisualInitializeResult(
+  hostContext: ChatVisualHostContext,
+  options: { serverTools?: boolean; serverResources?: boolean; hostVersion?: string } = {},
+) {
+  return {
+    protocolVersion: MCP_APPS_PROTOCOL_VERSION,
+    hostInfo: { name: "OpenBot", version: options.hostVersion ?? "0.86.0" },
+    hostCapabilities: {
+      openLinks: {},
+      message: { text: {} },
+      updateModelContext: { text: {} },
+      ...(options.serverTools ? { serverTools: {} } : {}),
+      ...(options.serverResources ? { serverResources: {} } : {}),
+    },
+    hostContext,
+  };
+}
+
+export function chatVisualToolInputMessage(args: DynamicRecord) {
+  return {
+    jsonrpc: "2.0",
+    method: CHAT_VISUAL_TOOL_INPUT,
+    params: { arguments: args },
+  } as const;
+}
+
+export function chatVisualToolResultMessage(result: DynamicRecord) {
+  return {
+    jsonrpc: "2.0",
+    method: CHAT_VISUAL_TOOL_RESULT,
+    params: result,
+  } as const;
+}
+
+export function chatVisualToolCancelledMessage(reason?: string) {
+  return {
+    jsonrpc: "2.0",
+    method: CHAT_VISUAL_TOOL_CANCELLED,
+    params: reason ? { reason } : {},
+  } as const;
+}
+
+export function chatVisualProgressMessage(progress: ConversationMcpAppProgress) {
+  return {
+    jsonrpc: "2.0",
+    method: CHAT_VISUAL_PROGRESS,
+    params: progress,
+  } as const;
+}
+
 export function parseChatVisualMessage(data: unknown): ChatVisualMessage | null {
-  if (!isDynamicRecord(data) || data.jsonrpc !== "2.0" || !isDynamicRecord(data.params)) return null;
-  const params = data.params;
+  if (!isDynamicRecord(data) || data.jsonrpc !== "2.0") return null;
+  if (data.method === CHAT_VISUAL_INITIALIZED) return { type: "initialized" };
+  const params = isDynamicRecord(data.params) ? data.params : {};
   switch (data.method) {
+    case CHAT_VISUAL_INITIALIZE: {
+      const id = requestId(data.id);
+      if (id === null) return null;
+      const protocolVersion = isBoundedString(params.protocolVersion, 64) ? params.protocolVersion : undefined;
+      const appInfo = isDynamicRecord(params.appInfo) ? params.appInfo : undefined;
+      return {
+        type: "initialize",
+        id,
+        ...(protocolVersion !== undefined ? { protocolVersion } : {}),
+        ...(appInfo !== undefined ? { appInfo } : {}),
+      };
+    }
+    case CHAT_VISUAL_TOOLS_CALL: {
+      const id = requestId(data.id);
+      const name = isBoundedString(params.name, MCP_APP_TOOL_NAME_LIMIT) ? params.name.trim() : "";
+      const args = params.arguments === undefined ? {} : isDynamicRecord(params.arguments) ? params.arguments : null;
+      return id !== null && name && args !== null ? { type: "tools-call", id, name, arguments: args } : refused(id);
+    }
+    case CHAT_VISUAL_RESOURCES_READ: {
+      const id = requestId(data.id);
+      const uri = isBoundedString(params.uri, MCP_APP_RESOURCE_URI_LIMIT) ? params.uri.trim() : "";
+      return id !== null && uri ? { type: "resources-read", id, uri } : refused(id);
+    }
     case CHAT_VISUAL_SIZE_CHANGED: {
       const height = params.height;
       return isNumber(height) && Number.isFinite(height) && height >= 0 ? { type: "size", height } : null;
@@ -407,13 +515,35 @@ const send=(message)=>parentWindow.postMessage(Object.assign({jsonrpc:"2.0"},mes
 let nextId=1,displayMode="inline";
 const pending=new Map();
 const request=(method,params)=>new Promise((resolve,reject)=>{const id=nextId++;pending.set(id,{resolve,reject});send({id,method,params});});
+let appTheme="dark",toolInput={},toolOutput=null,toolResponseMetadata=null,toolProgress=null;
+const notifyOpenai=()=>{try{dispatchEvent(new CustomEvent("openai:set_globals",{detail:{globals:window.openai}}));}catch{}};
 addEventListener("message",(event)=>{
 const data=event.data;
 if(event.source!==parentWindow||!data||data.jsonrpc!=="2.0")return;
 if(data.method==="${CHAT_VISUAL_HOST_CONTEXT_CHANGED}"){
 const params=data.params||{};
 apply(params.styles&&params.styles.variables);
+if(params.theme==="light"||params.theme==="dark")appTheme=params.theme;
 if(params.displayMode==="inline"||params.displayMode==="fullscreen")displayMode=params.displayMode;
+notifyOpenai();
+return;
+}
+if(data.method==="${CHAT_VISUAL_TOOL_INPUT}"){
+const params=data.params||{};
+if(params.arguments&&typeof params.arguments==="object")toolInput=params.arguments;
+notifyOpenai();
+return;
+}
+if(data.method==="${CHAT_VISUAL_TOOL_RESULT}"){
+const params=data.params||{};
+toolOutput=params.structuredContent!==undefined?params.structuredContent:params;
+toolResponseMetadata=params._meta&&typeof params._meta==="object"?params._meta:null;
+notifyOpenai();
+return;
+}
+if(data.method==="${CHAT_VISUAL_PROGRESS}"){
+toolProgress=data.params||null;
+notifyOpenai();
 return;
 }
 const waiting=data.method===undefined&&pending.get(data.id);
@@ -422,13 +552,33 @@ pending.delete(data.id);
 if(data.error)waiting.reject(new Error(String(data.error.message||"Refused")));else waiting.resolve(data.result);
 });
 const text=(value)=>value===undefined||value===null||value===""?[]:[{type:"text",text:String(value)}];
+const callTool=(name,args)=>request("${CHAT_VISUAL_TOOLS_CALL}",{name:String(name),arguments:args&&typeof args==="object"?args:{}});
+const readResource=(uri)=>request("${CHAT_VISUAL_RESOURCES_READ}",{uri:String(uri)});
 window.openbotPage=Object.freeze({
 sendMessage:(value)=>request("${CHAT_VISUAL_MESSAGE}",{role:"user",content:text(value)}),
 setContext:(value)=>request("${CHAT_VISUAL_UPDATE_MODEL_CONTEXT}",{content:text(value)}),
 requestFullscreen:()=>request("${CHAT_VISUAL_REQUEST_DISPLAY_MODE}",{mode:"fullscreen"}),
 exitFullscreen:()=>request("${CHAT_VISUAL_REQUEST_DISPLAY_MODE}",{mode:"inline"}),
+callTool,
+readResource,
 get displayMode(){return displayMode;}
 });
+if(!window.openai){
+window.openai={
+get theme(){return appTheme;},
+get displayMode(){return displayMode;},
+get toolInput(){return toolInput;},
+get toolOutput(){return toolOutput;},
+get toolResponseMetadata(){return toolResponseMetadata;},
+get toolProgress(){return toolProgress;},
+callTool,
+readResource,
+notifyIntrinsicHeight:(height)=>{const h=Math.ceil(Number(height));if(Number.isFinite(h)&&h>=0)send({method:"${CHAT_VISUAL_SIZE_CHANGED}",params:{height:h}});},
+requestDisplayMode:(opts)=>request("${CHAT_VISUAL_REQUEST_DISPLAY_MODE}",{mode:opts&&opts.mode==="fullscreen"?"fullscreen":"inline"}),
+openExternal:(opts)=>opts&&opts.href?request("${CHAT_VISUAL_OPEN_LINK}",{url:String(opts.href)}):Promise.resolve(),
+sendFollowUpMessage:(opts)=>opts&&opts.prompt?request("${CHAT_VISUAL_MESSAGE}",{role:"user",content:text(opts.prompt)}):Promise.resolve()
+};
+}
 let lastHeight=-1;
 const report=()=>{const height=Math.ceil(root.getBoundingClientRect().height);if(height===lastHeight)return;lastHeight=height;send({method:"${CHAT_VISUAL_SIZE_CHANGED}",params:{height}});};
 new ResizeObserver(report).observe(root);

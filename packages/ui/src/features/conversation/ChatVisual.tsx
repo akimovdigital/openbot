@@ -9,13 +9,25 @@ import {
   chatVisualDocument,
   chatVisualFrameHeight,
   chatVisualFrameUrl,
+  chatVisualInitializeResult,
+  chatVisualJsonRpcError,
+  chatVisualJsonRpcResult,
+  chatVisualProgressMessage,
   chatVisualReplyMessage,
   chatVisualStaticDocument,
   chatVisualStaticFrameUrl,
   chatVisualThemeMessage,
+  chatVisualToolCancelledMessage,
+  chatVisualToolInputMessage,
+  chatVisualToolResultMessage,
   parseChatVisualMessage,
 } from "@openbot/contracts/chat-visual";
-import type { AttachmentSummary } from "@openbot/contracts/ipc";
+import type {
+  AttachmentSummary,
+  ConversationMcpApp,
+  McpAppCallToolResult,
+  McpAppReadResourceResult,
+} from "@openbot/contracts/ipc";
 import { Button, Maximize2, PanelRight, Wallpaper } from "@openbot/ui";
 import { Portal } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
@@ -84,6 +96,9 @@ interface ChatVisualProps {
   quoteShortcut?: QuoteShortcutModifier | undefined;
   macWindowControls?: boolean | undefined;
   remoteContent?: boolean | undefined;
+  mcpApp?: ConversationMcpApp | undefined;
+  onMcpToolCall?: ((name: string, args: Record<string, unknown>) => Promise<McpAppCallToolResult>) | undefined;
+  onMcpReadResource?: ((uri: string) => Promise<McpAppReadResourceResult>) | undefined;
 }
 
 export function ChatVisual(props: ChatVisualProps) {
@@ -116,7 +131,31 @@ function VisualFrame(props: ChatVisualProps) {
   let frame: HTMLIFrameElement | undefined;
   let box: HTMLDivElement | undefined;
   let expandButton: HTMLButtonElement | undefined;
-  const staticPage = createMemo(() => props.remoteContent !== true && !running());
+  let lastPushedInput: unknown;
+  let lastPushedProgress: unknown;
+  let lastPushedResult: unknown;
+  let lastPushedCancelled = false;
+  const staticPage = createMemo(() => props.mcpApp === undefined && props.remoteContent !== true && !running());
+  const pushMcpAppState = (page: Window | null | undefined, force = false) => {
+    const app = props.mcpApp;
+    if (!page || !app) return;
+    if (app.toolInput !== undefined && (force || app.toolInput !== lastPushedInput)) {
+      lastPushedInput = app.toolInput;
+      page.postMessage(chatVisualToolInputMessage(app.toolInput), "*");
+    }
+    if (app.progress !== undefined && (force || app.progress !== lastPushedProgress)) {
+      lastPushedProgress = app.progress;
+      page.postMessage(chatVisualProgressMessage(app.progress), "*");
+    }
+    if (app.toolResult !== undefined && (force || app.toolResult !== lastPushedResult)) {
+      lastPushedResult = app.toolResult;
+      page.postMessage(chatVisualToolResultMessage(app.toolResult), "*");
+    }
+    if (app.status === "cancelled" && (force || !lastPushedCancelled)) {
+      lastPushedCancelled = true;
+      page.postMessage(chatVisualToolCancelledMessage("Turn interrupted"), "*");
+    }
+  };
   const url = () => {
     const current = theme();
     if (!current || props.html !== undefined || props.src === undefined) return undefined;
@@ -144,7 +183,10 @@ function VisualFrame(props: ChatVisualProps) {
       srcdoc={pageDocument()}
       style={filled() ? undefined : `height: ${chatVisualFrameHeight(reported(), props.height)}px`}
       onLoad={() => {
-        if (frame && untrack(theme)) frame.contentWindow?.postMessage(chatVisualThemeMessage(visualTheme(frame)), "*");
+        if (frame && untrack(theme)) {
+          frame.contentWindow?.postMessage(chatVisualThemeMessage(visualTheme(frame)), "*");
+          pushMcpAppState(frame.contentWindow, true);
+        }
       }}
     />
   );
@@ -190,6 +232,94 @@ function VisualFrame(props: ChatVisualProps) {
       if ("id" in message) page.postMessage(chatVisualReplyMessage(message.id, result), "*");
     };
     switch (message.type) {
+      case "initialize": {
+        const app = props.mcpApp;
+        const currentTheme = frame ? visualTheme(frame) : {};
+        page.postMessage(
+          chatVisualJsonRpcResult(
+            message.id,
+            chatVisualInitializeResult(
+              {
+                theme: documentColorScheme(),
+                styles: { variables: currentTheme },
+                displayMode: shown() ? "fullscreen" : "inline",
+                availableDisplayModes: ["inline", "fullscreen"],
+                ...(app
+                  ? {
+                      toolInfo: {
+                        ...(app.toolCallId ? { id: app.toolCallId } : {}),
+                        tool: { name: app.toolName },
+                      },
+                    }
+                  : {}),
+              },
+              {
+                serverTools: Boolean(props.onMcpToolCall),
+                serverResources: Boolean(props.onMcpReadResource),
+              },
+            ),
+          ),
+          "*",
+        );
+        return;
+      }
+      case "initialized":
+        pushMcpAppState(page, true);
+        return;
+      case "tools-call": {
+        const callTool = props.onMcpToolCall;
+        if (!callTool) {
+          page.postMessage(chatVisualJsonRpcError(message.id, -32601, "MCP server tools are not available."), "*");
+          return;
+        }
+        void callTool(message.name, message.arguments).then(
+          (outcome) => {
+            if (frame?.contentWindow !== page) return;
+            if (outcome.error !== undefined) {
+              page.postMessage(chatVisualJsonRpcError(message.id, -32000, outcome.error), "*");
+              return;
+            }
+            page.postMessage(chatVisualJsonRpcResult(message.id, outcome.result ?? { content: [] }), "*");
+          },
+          (error: unknown) => {
+            if (frame?.contentWindow !== page) return;
+            page.postMessage(
+              chatVisualJsonRpcError(message.id, -32000, error instanceof Error ? error.message : "Tool call failed."),
+              "*",
+            );
+          },
+        );
+        return;
+      }
+      case "resources-read": {
+        const readResource = props.onMcpReadResource;
+        if (!readResource) {
+          page.postMessage(chatVisualJsonRpcError(message.id, -32601, "MCP server resources are not available."), "*");
+          return;
+        }
+        void readResource(message.uri).then(
+          (outcome) => {
+            if (frame?.contentWindow !== page) return;
+            if (outcome.error !== undefined) {
+              page.postMessage(chatVisualJsonRpcError(message.id, -32000, outcome.error), "*");
+              return;
+            }
+            page.postMessage(chatVisualJsonRpcResult(message.id, { contents: outcome.contents ?? [] }), "*");
+          },
+          (error: unknown) => {
+            if (frame?.contentWindow !== page) return;
+            page.postMessage(
+              chatVisualJsonRpcError(
+                message.id,
+                -32000,
+                error instanceof Error ? error.message : "Resource read failed.",
+              ),
+              "*",
+            );
+          },
+        );
+        return;
+      }
       case "size":
         setReported(message.height);
         return;
@@ -295,6 +425,12 @@ function VisualFrame(props: ChatVisualProps) {
     shownScheme = scheme;
     if (frame && untrack(theme)) frame.contentWindow?.postMessage(chatVisualThemeMessage(visualTheme(frame)), "*");
   });
+  createEffect(
+    () => props.mcpApp,
+    () => {
+      pushMcpAppState(frame?.contentWindow);
+    },
+  );
 
   return (
     <div

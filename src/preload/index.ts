@@ -71,6 +71,8 @@ import {
   decodeLibraryFoldersSnapshot,
   decodeMachineAlertSettings,
   decodeMcpAccessSnapshot,
+  decodeMcpAppCallToolResult,
+  decodeMcpAppReadResourceResult,
   decodeMcpServerConfigs,
   decodeMcpSignInAppState,
   decodeMcpSignInPage,
@@ -1603,6 +1605,8 @@ const openbotApi: OpenBotDesktopApi = {
       mcpSignInApp: decodeMcpSignInAppState,
       saveMcpSignInApp: decodeMcpSignInAppState,
       removeMcpSignInApp: decodeMcpSignInAppState,
+      callMcpAppTool: decodeMcpAppCallToolResult,
+      readMcpAppResource: decodeMcpAppReadResourceResult,
     }),
     ...bridgeGroup(IPC_ENDPOINTS.agentAdmin, {
       getAgentAdminSettings: decodeAgentAdminSettings,

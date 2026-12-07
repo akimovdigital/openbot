@@ -505,6 +505,12 @@ import type {
   TestMcpServerInput,
 } from "./ipc-mcp-servers";
 import type {
+  McpAppCallToolInput,
+  McpAppCallToolResult,
+  McpAppReadResourceInput,
+  McpAppReadResourceResult,
+} from "./mcp-apps";
+import type {
   CreditsHold,
   MediaApprovalRead,
   ReadMediaApprovalInput,
@@ -2191,6 +2197,10 @@ export const IPC_ENDPOINTS = {
     ),
     getMcpAccess: scopedQuery<McpAccessSnapshot, "required">()("servers:mcp:get-access"),
     setMcpAccess: scopedRequest<SetMcpAccessInput, McpAccessSnapshot, "required">()("servers:mcp:set-access"),
+    callMcpAppTool: scopedRequest<McpAppCallToolInput, McpAppCallToolResult, "required">()("servers:mcp:app-call-tool"),
+    readMcpAppResource: scopedRequest<McpAppReadResourceInput, McpAppReadResourceResult, "required">()(
+      "servers:mcp:app-read-resource",
+    ),
   },
   storage: {
     getUsage: scopedRequest<GetStorageUsageInput, StorageUsage | null, "required">()("storage:get-usage"),

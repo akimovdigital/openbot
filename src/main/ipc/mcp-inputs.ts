@@ -1,17 +1,21 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
-import type {
-  CancelMcpSignInInput,
-  CompleteMcpSignInRelayInput,
-  McpKeyValue,
-  McpServerConfig,
-  McpSignInAppInput,
-  RemoveMcpServerInput,
-  SaveMcpServerInput,
-  SaveMcpSignInAppInput,
-  SetMcpServerEnabledInput,
-  TestMcpServerInput,
+import {
+  type CancelMcpSignInInput,
+  type CompleteMcpSignInRelayInput,
+  type McpAppCallToolInput,
+  type McpAppReadResourceInput,
+  type McpKeyValue,
+  type McpServerConfig,
+  type McpSignInAppInput,
+  MCP_APP_RESOURCE_URI_LIMIT,
+  MCP_APP_TOOL_NAME_LIMIT,
+  type RemoveMcpServerInput,
+  type SaveMcpServerInput,
+  type SaveMcpSignInAppInput,
+  type SetMcpServerEnabledInput,
+  type TestMcpServerInput,
 } from "@openbot/contracts/ipc";
-import { isBoolean, isString } from "@openbot/contracts/runtime-values";
+import { isBoolean, isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { isObject, requireString } from "./validation";
 
 export function parseSaveMcpServer(value: unknown): SaveMcpServerInput {
@@ -64,6 +68,28 @@ export function parseSetMcpServerEnabled(value: unknown): SetMcpServerEnabledInp
   if (!isObject(value)) throw new Error("An MCP server is required.");
   if (!isBoolean(value.enabled)) throw new Error("The enabled state must be a boolean.");
   return { mcpServerId: requireString(value.mcpServerId, "MCP server"), enabled: value.enabled };
+}
+
+export function parseMcpAppCallTool(value: unknown): McpAppCallToolInput {
+  if (!isObject(value)) throw new Error("An MCP app tool call is required.");
+  const mcpServerId = requireString(value.mcpServerId, "MCP server");
+  const toolName = requireString(value.toolName, "Tool name", MCP_APP_TOOL_NAME_LIMIT);
+  if (value.arguments !== undefined && !isDynamicRecord(value.arguments)) {
+    throw new Error("Tool arguments must be an object.");
+  }
+  return {
+    mcpServerId,
+    toolName,
+    ...(value.arguments !== undefined ? { arguments: value.arguments } : {}),
+  };
+}
+
+export function parseMcpAppReadResource(value: unknown): McpAppReadResourceInput {
+  if (!isObject(value)) throw new Error("An MCP app resource read is required.");
+  return {
+    mcpServerId: requireString(value.mcpServerId, "MCP server"),
+    uri: requireString(value.uri, "Resource URI", MCP_APP_RESOURCE_URI_LIMIT),
+  };
 }
 
 function parseMcpServerConfig(value: unknown): McpServerConfig {
